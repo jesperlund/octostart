@@ -1,0 +1,66 @@
+# Octostart
+
+A fast, keyboard-first Start menu replacement for Windows 11, built with
+[GPUI](https://crates.io/crates/gpui) (Zed's UI framework). Inspired by KDE
+Plasma's Kickoff and Omarchy. See [DESIGN.md](DESIGN.md) for the design decisions.
+
+> **Status: spike.** This version tests the two riskiest pieces: taking over the
+> Win key, and a translucent Acrylic/Mica panel rendered by GPUI. The app
+> list is a fixed set of built-in Windows apps.
+
+## Try the spike
+
+1. Download `octostart-windows-x64` from the latest
+   [CI run](../../actions/workflows/ci.yml), or build it yourself (see below).
+2. Run `octostart.exe`. A blue tile icon appears in the notification area, and nothing else shows.
+3. Tap the **Win** key. The panel opens above the taskbar on the monitor under the cursor.
+
+| Key | Action |
+|---|---|
+| type | filter |
+| ↑ / ↓ | move selection |
+| Enter | launch |
+| Tab / Shift+Tab | next / previous category |
+| Esc | clear the query, then close |
+| F2 | cycle the backdrop: Acrylic → Mica → Mica Alt → Solid (spike only) |
+
+The footer shows the time from the key press to the first render ("opened in X ms").
+
+**Tray menu:** *Open launcher*, *Replace Start menu (Win key)*, *Quit*. Unticking
+the middle item gives you the native Start menu back without quitting.
+
+### What to check on real hardware
+
+- [ ] A bare Win tap opens Octostart, and the native Start menu does **not** open.
+- [ ] Win+E, Win+R, Win+Shift+S, Win+arrows and the other Win shortcuts still work.
+- [ ] Tapping Win again, pressing Esc or clicking outside closes the panel.
+- [ ] The panel takes keyboard focus straight away, so you can type without clicking.
+- [ ] Acrylic, Mica and Mica Alt (F2) show the desktop through the panel.
+- [ ] The opening latency in the footer stays low (the target is under 16 ms).
+- [ ] Placement follows the taskbar's alignment (Settings → Personalization →
+      Taskbar → Taskbar behaviors) and works on a second monitor with a different scale.
+
+### Known spike limitations
+
+- While an **elevated** (admin) window has focus, Windows doesn't deliver keys to
+  the hook, so the native Start menu opens. Fixing this needs a signed `uiAccess`
+  build or running elevated, which is a decision for later.
+- Clicking the taskbar's Start button still opens the native Start menu.
+- Sleep, Restart and Shut down are placeholders. Lock works.
+
+## Building
+
+Rust is pinned in `rust-toolchain.toml`. GPUI is pinned to an exact version in `Cargo.toml`.
+
+```sh
+# On Windows (needs the Windows SDK for fxc.exe, which Visual Studio Build Tools installs)
+cargo build --release
+
+# On Linux: runs as a normal, always-visible window for UI work
+cargo run
+
+# Type-check the Windows code from Linux, using stub shaders (the binary can't be run)
+GPUI_SHADERS_DIR=/path/to/dir/with/empty/*.cso cargo check --target x86_64-pc-windows-msvc
+```
+
+Logs go to the console in debug builds. Set `RUST_LOG=octostart=debug` for more detail.

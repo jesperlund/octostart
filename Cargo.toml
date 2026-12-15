@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/octostart"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/jesperlund/octostart"
+
+[workspace.dependencies]
+# GPUI is pinned exactly: its API still moves between minor releases.
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+futures = "0.3"
+log = "0.4"
+env_logger = "0.11"
+raw-window-handle = "0.6"
+tray-icon = "0.28"
+# Same major as gpui_platform_windows, so only one copy gets compiled.
+windows = "0.62"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

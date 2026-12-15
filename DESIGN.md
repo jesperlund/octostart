@@ -70,7 +70,7 @@ everything = true
 
 ## 5. Project and distribution
 
-- A Rust Cargo workspace, with GPUI pinned to a specific Zed git revision.
+- A Rust Cargo workspace. GPUI is pinned to an exact crates.io release (`gpui`/`gpui_platform` `=0.3.0`, published from Zed). That's simpler and as reproducible as a git revision.
 - Proposed crates:
   - `octostart`: the binary, containing the UI, tray and hotkey code.
   - `octostart-core`: providers (apps, files, system), ranking and config. It has no GUI dependencies, so it can be unit-tested on any OS.
@@ -79,7 +79,7 @@ everything = true
 ## 6. Known risks and open items
 
 1. **Win key interception.** A low-level hook has to distinguish a bare Win tap from Win+X chords. It must send a dummy key (e.g. `VK_E8`) to stop the native Start menu from opening, and it must not stall the hook, or Windows silently removes it after the timeout. The hook runs on a dedicated thread.
-2. **Mica with GPUI.** GPUI's Windows backend has to leave the backdrop visible. This needs to be verified early with a spike, falling back to Acrylic or solid colors.
+2. **Mica with GPUI.** GPUI 0.3 supports `MicaBackdrop` itself and clears to transparent for any non-opaque background. The spike sets Mica through GPUI and then overrides `DWMWA_SYSTEMBACKDROP_TYPE` to get Acrylic (`DWMSBT_TRANSIENTWINDOW`), which is what the native Start menu uses. This still needs checking on real hardware.
 3. **Importing Windows 11 Start pins.** The pins live in an undocumented binary file (`start2.bin`). The import is best-effort: if parsing fails, fall back to a default favorites list.
 4. **UWP enumeration and icons.** Use the `windows` crate (`IShellItem`/`IShellItemImageFactory`) to get high-DPI icons.
 5. **Everything SDK.** It's optional at runtime, so load `Everything64.dll` dynamically.
