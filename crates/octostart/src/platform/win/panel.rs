@@ -1,20 +1,28 @@
 //! Direct Win32 control of the GPUI-owned launcher window: placement,
-//! show/hide, foreground activation and the DWM backdrop.
+//! show/hide, foreground activation and the backdrop material.
+//!
+//! Backdrops: the DWM system backdrop (`DWMWA_SYSTEMBACKDROP_TYPE`) did not
+//! render behind this borderless, tool-window popup on real hardware: the
+//! panel came out plain see-through. Acrylic therefore uses the accent policy
+//! (`SetWindowCompositionAttribute`, `ACCENT_ENABLE_ACRYLICBLURBEHIND`), the
+//! same path GPUI's `Blurred` uses and that works on popups. Mica has no accent
+//! equivalent, so it stays on the system backdrop, re-applied on every show.
 
+use std::cell::Cell;
 use std::ffi::c_void;
 
 use gpui::{Window, WindowBackgroundAppearance};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW,
-    DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea,
-    DwmSetWindowAttribute,
+    DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMWA_CLOAK, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Controls::MARGINS;
@@ -22,9 +30,11 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, HWND_TOPMOST,
-    SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SetForegroundWindow, SetWindowPos, ShowWindow,
+    SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetWindowPos, ShowWindow,
+    SystemParametersInfoW,
 };
-use windows::core::w;
+use windows::core::{BOOL, s, w};
 
 use crate::platform::Backdrop;
 use crate::{PANEL_HEIGHT, PANEL_WIDTH};
@@ -32,8 +42,12 @@ use crate::{PANEL_HEIGHT, PANEL_WIDTH};
 /// Gap between the panel and the taskbar / screen edge, in logical pixels.
 const MARGIN: f32 = 12.;
 
+/// Acrylic tint as (r, g, b, a): close to the dark Start menu's.
+const ACRYLIC_TINT: (u8, u8, u8, u8) = (0x1c, 0x1c, 0x20, 0xb4);
+
 pub struct PanelWindow {
     hwnd: HWND,
+    backdrop: Cell<Backdrop>,
 }
 
 impl PanelWindow {
@@ -47,66 +61,184 @@ impl PanelWindow {
             // Dark tint for Acrylic/Mica until theming lands.
             set_attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &1u32);
             set_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND);
-            // Let the system backdrop show through the whole client area,
-            // not just the (non-existent) frame.
-            let margins = MARGINS {
-                cxLeftWidth: -1,
-                cxRightWidth: -1,
-                cyTopHeight: -1,
-                cyBottomHeight: -1,
-            };
-            if let Err(error) = DwmExtendFrameIntoClientArea(hwnd, &margins) {
-                log::warn!("DwmExtendFrameIntoClientArea failed: {error}");
-            }
         }
-        Self { hwnd }
+        Self {
+            hwnd,
+            backdrop: Cell::new(Backdrop::Solid),
+        }
     }
 
     pub fn set_backdrop(&self, window: &Window, backdrop: Backdrop) {
-        // GPUI only clears to transparent for non-opaque appearances; it sets
-        // Mica, which we then override with the exact backdrop type.
-        window.set_background_appearance(if backdrop.is_translucent() {
-            WindowBackgroundAppearance::MicaBackdrop
-        } else {
-            WindowBackgroundAppearance::Opaque
+        self.backdrop.set(backdrop);
+        // GPUI clears its swapchain to transparent for any non-opaque
+        // appearance, and applies its own material for it; ours goes on top.
+        window.set_background_appearance(match backdrop {
+            Backdrop::Acrylic => WindowBackgroundAppearance::Blurred,
+            Backdrop::Mica => WindowBackgroundAppearance::MicaBackdrop,
+            Backdrop::MicaAlt => WindowBackgroundAppearance::MicaAltBackdrop,
+            Backdrop::Solid => WindowBackgroundAppearance::Opaque,
         });
-        let kind: DWM_SYSTEMBACKDROP_TYPE = match backdrop {
-            Backdrop::Acrylic => DWMSBT_TRANSIENTWINDOW,
-            Backdrop::Mica => DWMSBT_MAINWINDOW,
-            Backdrop::MicaAlt => DWMSBT_TABBEDWINDOW,
-            Backdrop::Solid => DWMSBT_NONE,
+        unsafe { self.apply_backdrop() };
+    }
+
+    unsafe fn apply_backdrop(&self) {
+        let backdrop = self.backdrop.get();
+        let (system, accent, extend) = match backdrop {
+            Backdrop::Acrylic => (DWMSBT_NONE, Some(ACRYLIC_TINT), 0),
+            Backdrop::Mica => (DWMSBT_MAINWINDOW, None, -1),
+            Backdrop::MicaAlt => (DWMSBT_TABBEDWINDOW, None, -1),
+            Backdrop::Solid => (DWMSBT_NONE, None, 0),
         };
-        unsafe { set_attribute(self.hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &kind) };
+        unsafe {
+            set_accent(self.hwnd, accent);
+            set_attribute(self.hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &system);
+            // The system backdrop only shows through the "frame"; extend it
+            // over the whole client area for Mica, and nowhere otherwise.
+            let margins = MARGINS {
+                cxLeftWidth: extend,
+                cxRightWidth: extend,
+                cyTopHeight: extend,
+                cyBottomHeight: extend,
+            };
+            if let Err(error) = DwmExtendFrameIntoClientArea(self.hwnd, &margins) {
+                log::warn!("DwmExtendFrameIntoClientArea failed: {error}");
+            }
+        }
     }
 
     /// Positions the panel on the monitor under the cursor, shows it and takes focus.
     pub fn show(&self) {
         unsafe {
-            if let Some(rect) = target_rect() {
-                let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-                // Twice on purpose: if the first move crosses to a monitor with a
-                // different DPI, GPUI handles WM_DPICHANGED and applies Windows'
-                // suggested rect; the second call restores our exact placement.
-                for _ in 0..2 {
-                    let _ = SetWindowPos(
-                        self.hwnd,
-                        Some(HWND_TOPMOST),
-                        rect.left,
-                        rect.top,
-                        w,
-                        h,
-                        SWP_NOACTIVATE,
-                    );
-                }
-            }
+            self.place();
+            self.set_cloaked(false);
             let _ = ShowWindow(self.hwnd, SW_SHOW);
             bring_to_foreground(self.hwnd);
+            // DWM can drop a system backdrop set while the window was hidden.
+            if matches!(self.backdrop.get(), Backdrop::Mica | Backdrop::MicaAlt) {
+                self.apply_backdrop();
+            }
         }
     }
 
+    /// Shows the window invisibly (cloaked) so GPUI creates and sizes its
+    /// swapchain and draws a first frame before the user ever opens the panel.
+    pub fn prewarm(&self) {
+        unsafe {
+            self.set_cloaked(true);
+            self.place();
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+
+    /// Makes the panel invisible at once, while it can still render. Used so
+    /// the frame left in the swapchain when hidden is the blank one, and the
+    /// next open never flashes stale content.
+    pub fn cloak(&self) {
+        unsafe { self.set_cloaked(true) };
+    }
+
+    /// Actually hides the window (focus returns to the previous app) and
+    /// uncloaks it, ready for the next show.
     pub fn hide(&self) {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
+            self.set_cloaked(false);
+        }
+    }
+
+    unsafe fn set_cloaked(&self, cloaked: bool) {
+        unsafe { set_attribute(self.hwnd, DWMWA_CLOAK, &BOOL::from(cloaked)) };
+    }
+
+    unsafe fn place(&self) {
+        let Some(rect) = (unsafe { target_rect() }) else {
+            return;
+        };
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        // Twice on purpose: if the first move crosses to a monitor with a
+        // different DPI, GPUI handles WM_DPICHANGED and applies Windows'
+        // suggested rect; the second call restores our exact placement.
+        for _ in 0..2 {
+            let _ = unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    rect.left,
+                    rect.top,
+                    w,
+                    h,
+                    SWP_NOACTIVATE,
+                )
+            };
+        }
+    }
+}
+
+/// Whether Windows' "Animation effects" setting is on.
+pub fn animations_enabled() -> bool {
+    let mut enabled = BOOL::from(true);
+    let result = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut enabled as *mut BOOL as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    result.is_err() || enabled.as_bool()
+}
+
+/// `SetWindowCompositionAttribute(WCA_ACCENT_POLICY)`: undocumented but stable
+/// since Windows 10 1803. `Some(tint)` enables acrylic blur-behind, `None`
+/// disables the accent.
+unsafe fn set_accent(hwnd: HWND, tint: Option<(u8, u8, u8, u8)>) {
+    #[repr(C)]
+    struct AccentPolicy {
+        state: u32,
+        flags: u32,
+        gradient_color: u32,
+        animation_id: u32,
+    }
+    #[repr(C)]
+    struct CompositionAttributeData {
+        attribute: u32,
+        data: *mut c_void,
+        size: usize,
+    }
+    type SetWindowCompositionAttribute =
+        unsafe extern "system" fn(HWND, *mut CompositionAttributeData) -> BOOL;
+    const WCA_ACCENT_POLICY: u32 = 0x13;
+    const ACCENT_DISABLED: u32 = 0;
+    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+
+    unsafe {
+        let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else {
+            return;
+        };
+        let Some(proc) = GetProcAddress(user32, s!("SetWindowCompositionAttribute")) else {
+            log::warn!("SetWindowCompositionAttribute is unavailable");
+            return;
+        };
+        let set: SetWindowCompositionAttribute = std::mem::transmute(proc);
+        let (r, g, b, a) = tint.unwrap_or_default();
+        let mut policy = AccentPolicy {
+            state: if tint.is_some() {
+                ACCENT_ENABLE_ACRYLICBLURBEHIND
+            } else {
+                ACCENT_DISABLED
+            },
+            flags: 0,
+            // ABGR.
+            gradient_color: u32::from_le_bytes([r, g, b, a]),
+            animation_id: 0,
+        };
+        let mut data = CompositionAttributeData {
+            attribute: WCA_ACCENT_POLICY,
+            data: &mut policy as *mut AccentPolicy as *mut c_void,
+            size: size_of::<AccentPolicy>(),
+        };
+        if !set(hwnd, &mut data).as_bool() {
+            log::warn!("SetWindowCompositionAttribute failed");
         }
     }
 }

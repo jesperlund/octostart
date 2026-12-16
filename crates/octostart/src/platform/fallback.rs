@@ -27,9 +27,17 @@ impl PanelWindow {
 
     pub fn show(&self) {}
 
+    pub fn prewarm(&self) {}
+
+    pub fn cloak(&self) {}
+
     pub fn hide(&self) {}
 
     pub fn set_backdrop(&self, _window: &Window, _backdrop: Backdrop) {}
+}
+
+pub fn animations_enabled() -> bool {
+    std::env::var_os("OCTOSTART_NO_ANIMATIONS").is_none()
 }
 
 pub fn launch(target: &str) {

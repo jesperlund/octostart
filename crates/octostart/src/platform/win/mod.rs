@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
-pub use panel::PanelWindow;
+pub use panel::{PanelWindow, animations_enabled};
 
 use crate::Signal;
 

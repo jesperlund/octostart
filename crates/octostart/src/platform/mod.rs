@@ -42,10 +42,6 @@ impl Backdrop {
             Self::Solid => "Solid",
         }
     }
-
-    pub fn is_translucent(self) -> bool {
-        self != Self::Solid
-    }
 }
 
 /// The signed-in user's display name, falling back to the login name.

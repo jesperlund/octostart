@@ -24,7 +24,15 @@ Plasma's Kickoff and Omarchy. See [DESIGN.md](DESIGN.md) for the design decision
 | Esc | clear the query, then close |
 | F2 | cycle the backdrop: Acrylic → Mica → Mica Alt → Solid (spike only) |
 
-The footer shows the time from the key press to the first render ("opened in X ms").
+The footer shows the time from the key press to the panel being on screen
+("shown in X ms"). The window is pre-rendered while hidden, so this no longer
+waits for a GPUI frame. The content then flows in with a short staggered
+animation. Turning off Windows' *Settings → Accessibility → Visual effects →
+Animation effects* disables the animations.
+
+**Backdrops:** Acrylic uses the accent-policy API, which works on popup windows.
+Mica and Mica Alt use the DWM system backdrop. That didn't render on this
+window type in the first spike, and the first spike also hasn't been re-verified.
 
 **Tray menu:** *Open launcher*, *Replace Start menu (Win key)*, *Quit*. Unticking
 the middle item gives you the native Start menu back without quitting.
@@ -64,3 +72,4 @@ GPUI_SHADERS_DIR=/path/to/dir/with/empty/*.cso cargo check --target x86_64-pc-wi
 ```
 
 Logs go to the console in debug builds. Set `RUST_LOG=octostart=debug` for more detail.
+Set `OCTOSTART_SLOWMO=10` to play every animation ten times slower while tuning motion.

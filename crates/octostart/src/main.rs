@@ -8,6 +8,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod launcher;
+mod motion;
 mod platform;
 
 use std::time::Instant;
@@ -47,6 +48,9 @@ fn main() {
     platform::start_input_thread(tx);
 
     gpui_platform::application().run(move |cx: &mut App| {
+        // Honour Windows' "Animation effects" accessibility setting.
+        cx.set_reduce_motion(!platform::animations_enabled());
+
         let bounds = Bounds::centered(None, size(px(PANEL_WIDTH), px(PANEL_HEIGHT)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
