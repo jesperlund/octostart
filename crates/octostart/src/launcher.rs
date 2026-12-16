@@ -448,7 +448,11 @@ impl Launcher {
                 self.set_category(sidebar[(ix + step) % sidebar.len()]);
             }
             "backspace" => {
-                self.query.pop();
+                if mods.control {
+                    delete_last_word(&mut self.query);
+                } else {
+                    self.query.pop();
+                }
                 self.selected = 0;
             }
             // Spike-only: cycle the backdrop to compare materials on real hardware.
@@ -866,6 +870,19 @@ impl Launcher {
     }
 }
 
+/// Ctrl+Backspace: removes trailing whitespace, then the word before it,
+/// like text fields on Windows.
+fn delete_last_word(text: &mut String) {
+    let trimmed = text.trim_end().len();
+    text.truncate(trimmed);
+    let word_start = text
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(ix, c)| ix + c.len_utf8());
+    text.truncate(word_start);
+}
+
 /// Lock is harmless and wired up; the rest are placeholders in the spike.
 fn power_button(
     label: &'static str,
@@ -932,4 +949,27 @@ fn search_glyph(color: Hsla) -> impl IntoElement {
 
 fn caret(color: Rgba) -> impl IntoElement {
     div().w(px(1.5)).h(px(18.)).mx(px(1.)).bg(color)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::delete_last_word;
+
+    #[test]
+    fn ctrl_backspace_deletes_whole_words() {
+        let cases = [
+            ("visual studio", "visual "),
+            ("visual ", ""),
+            ("visual   ", ""),
+            ("one two  ", "one "),
+            ("word", ""),
+            ("", ""),
+            ("café crème", "café "),
+        ];
+        for (input, expected) in cases {
+            let mut text = input.to_string();
+            delete_last_word(&mut text);
+            assert_eq!(text, expected, "input {input:?}");
+        }
+    }
 }

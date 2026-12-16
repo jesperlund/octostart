@@ -21,6 +21,7 @@ Plasma's Kickoff and Omarchy. See [DESIGN.md](DESIGN.md) for the design decision
 | ↑ / ↓ | move selection |
 | Enter | launch |
 | Tab / Shift+Tab | next / previous category |
+| Ctrl+Backspace | delete the previous word |
 | Esc | clear the query, then close |
 | F2 | cycle the backdrop: Acrylic → Mica → Mica Alt → Solid (spike only) |
 
