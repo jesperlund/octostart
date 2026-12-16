@@ -31,8 +31,9 @@ animation. Turning off Windows' *Settings → Accessibility → Visual effects �
 Animation effects* disables the animations.
 
 **Backdrops:** Acrylic uses the accent-policy API, which works on popup windows.
-Mica and Mica Alt use the DWM system backdrop. That didn't render on this
-window type in the first spike, and the first spike also hasn't been re-verified.
+Mica and Mica Alt use the DWM system backdrop, which didn't render on this
+window type in the first spike. It's now re-applied on every show, but that
+hasn't been verified on Windows yet.
 
 **Tray menu:** *Open launcher*, *Replace Start menu (Win key)*, *Quit*. Unticking
 the middle item gives you the native Start menu back without quitting.
