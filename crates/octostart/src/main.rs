@@ -36,8 +36,7 @@ pub const PANEL_WIDTH: f32 = 620.;
 pub const PANEL_HEIGHT: f32 = 560.;
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("octostart=info"))
-        .init();
+    platform::init_logging();
 
     if !platform::acquire_single_instance() {
         log::info!("octostart is already running");
@@ -66,6 +65,13 @@ fn main() {
             } else {
                 WindowKind::Normal
             },
+            // GPUI caps inactive windows at ~30 fps unless there is high-rate
+            // input. The open animation starts before Windows has finished
+            // activating the panel, so that cap made it stutter (while hover,
+            // which counts as high-rate input, stayed smooth). The panel only
+            // draws while open, so it can always run at full rate.
+            inactive_frame_interval: None,
+            low_power_frame_interval: None,
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,

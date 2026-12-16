@@ -7,9 +7,16 @@
 //! (`SetWindowCompositionAttribute`, `ACCENT_ENABLE_ACRYLICBLURBEHIND`), the
 //! same path GPUI's `Blurred` uses and that works on popups. Mica has no accent
 //! equivalent, so it stays on the system backdrop, re-applied on every show.
+//!
+//! Mica still did not render after that. DWM appears to skip system backdrops
+//! on tool windows (`WS_EX_TOOLWINDOW`, which GPUI's PopUp kind uses to stay
+//! out of the taskbar and Alt+Tab). So for Mica the tool-window style is
+//! dropped, and a hidden owner window keeps the panel out of both instead:
+//! owned windows get neither a taskbar button nor an Alt+Tab entry.
 
 use std::cell::Cell;
 use std::ffi::c_void;
+use std::time::Instant;
 
 use gpui::{Window, WindowBackgroundAppearance};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -29,14 +36,16 @@ use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, HWND_TOPMOST,
-    SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetWindowPos, ShowWindow,
-    SystemParametersInfoW,
+    BringWindowToTop, CreateWindowExW, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetCursorPos,
+    GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOPMOST,
+    SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    WINDOW_EX_STYLE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{BOOL, s, w};
 
-use crate::platform::Backdrop;
+use crate::platform::{Backdrop, ShowTimings};
 use crate::{PANEL_HEIGHT, PANEL_WIDTH};
 
 /// Gap between the panel and the taskbar / screen edge, in logical pixels.
@@ -47,6 +56,8 @@ const ACRYLIC_TINT: (u8, u8, u8, u8) = (0x1c, 0x1c, 0x20, 0xb4);
 
 pub struct PanelWindow {
     hwnd: HWND,
+    /// Hidden window that owns the panel (see the module docs).
+    owner: Option<HWND>,
     backdrop: Cell<Backdrop>,
 }
 
@@ -62,8 +73,30 @@ impl PanelWindow {
             set_attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &1u32);
             set_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND);
         }
+        let owner = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("octostart-owner"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .inspect_err(|error| log::warn!("failed to create owner window: {error}"))
+        .ok();
+        if let Some(owner) = owner {
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner.0 as isize) };
+        }
         Self {
             hwnd,
+            owner,
             backdrop: Cell::new(Backdrop::Solid),
         }
     }
@@ -83,6 +116,8 @@ impl PanelWindow {
 
     unsafe fn apply_backdrop(&self) {
         let backdrop = self.backdrop.get();
+        let mica = matches!(backdrop, Backdrop::Mica | Backdrop::MicaAlt);
+        unsafe { self.set_tool_window(!mica || self.owner.is_none()) };
         let (system, accent, extend) = match backdrop {
             Backdrop::Acrylic => (DWMSBT_NONE, Some(ACRYLIC_TINT), 0),
             Backdrop::Mica => (DWMSBT_MAINWINDOW, None, -1),
@@ -106,18 +141,53 @@ impl PanelWindow {
         }
     }
 
+    unsafe fn set_tool_window(&self, tool_window: bool) {
+        unsafe {
+            let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let wanted = if tool_window {
+                style | WS_EX_TOOLWINDOW.0 as isize
+            } else {
+                style & !(WS_EX_TOOLWINDOW.0 as isize)
+            };
+            if wanted != style {
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, wanted);
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            log::info!(
+                "panel styles: style={:#x} exstyle={:#x} owner={:?}",
+                GetWindowLongPtrW(self.hwnd, GWL_STYLE),
+                GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE),
+                self.owner.map(|owner| owner.0),
+            );
+        }
+    }
+
     /// Positions the panel on the monitor under the cursor, shows it and takes focus.
-    pub fn show(&self) {
+    pub fn show(&self) -> ShowTimings {
+        let start = Instant::now();
+        let mut timings = ShowTimings::default();
         unsafe {
             self.place();
+            timings.place = start.elapsed();
             self.set_cloaked(false);
             let _ = ShowWindow(self.hwnd, SW_SHOW);
+            timings.show = start.elapsed() - timings.place;
             bring_to_foreground(self.hwnd);
             // DWM can drop a system backdrop set while the window was hidden.
             if matches!(self.backdrop.get(), Backdrop::Mica | Backdrop::MicaAlt) {
                 self.apply_backdrop();
             }
+            timings.focus = start.elapsed() - timings.place - timings.show;
         }
+        timings
     }
 
     /// Shows the window invisibly (cloaked) so GPUI creates and sizes its

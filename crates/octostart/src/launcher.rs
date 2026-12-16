@@ -192,6 +192,30 @@ const ENTRIES: &[Entry] = &[
     ),
 ];
 
+/// Hotkey-to-visible time, split up so slow steps can be spotted on real hardware.
+#[derive(Clone, Copy)]
+struct ShowLatency {
+    total: Duration,
+    /// From the key press until the UI thread handles it.
+    wake: Duration,
+    steps: platform::ShowTimings,
+}
+
+impl std::fmt::Display for ShowLatency {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ms = |d: Duration| d.as_secs_f64() * 1000.;
+        write!(
+            f,
+            "shown in {:.1} ms (wake {:.1}, place {:.1}, show {:.1}, focus {:.1})",
+            ms(self.total),
+            ms(self.wake),
+            ms(self.steps.place),
+            ms(self.steps.show),
+            ms(self.steps.focus),
+        )
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Phase {
     /// Not on screen; renders an empty panel so that is what the next show reveals.
@@ -218,7 +242,7 @@ pub struct Launcher {
     selected: usize,
     /// Set when a toggle shows the panel; consumed by the next render.
     render_requested_at: Option<Instant>,
-    show_latency: Option<Duration>,
+    show_latency: Option<ShowLatency>,
     blur_hidden_at: Option<Instant>,
     user_name: SharedString,
 }
@@ -306,13 +330,18 @@ impl Launcher {
         self.generation += 1;
         self.list_epoch += 1;
         self.list_delay = Duration::from_millis(40);
-        self.panel.show();
+        let wake = at.elapsed();
+        let steps = self.panel.show();
         // The panel is on screen now (showing the blank frame left when it was
         // hidden); content follows on the next frame.
-        let latency = at.elapsed();
+        let latency = ShowLatency {
+            total: at.elapsed(),
+            wake,
+            steps,
+        };
+        log::info!("hotkey -> visible: {latency}");
         self.show_latency = Some(latency);
         self.render_requested_at = Some(at);
-        log::info!("hotkey -> visible: {:.2} ms", latency.as_secs_f64() * 1000.);
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -814,16 +843,20 @@ impl Launcher {
             .unwrap_or_default()
             .into();
         let status = match self.show_latency {
-            Some(latency) => format!(
-                "{} (F2) · shown in {:.1} ms",
-                self.backdrop.label(),
-                latency.as_secs_f64() * 1000.
-            ),
+            Some(latency) => format!("{} (F2) · {latency}", self.backdrop.label()),
             None => format!("{} backdrop (F2)", self.backdrop.label()),
         };
 
-        div()
-            .relative()
+        let status_strip = div()
+            .flex()
+            .justify_end()
+            .px_4()
+            .pb_1()
+            .text_xs()
+            .text_color(palette.muted)
+            .child(status);
+
+        let footer = div()
             .flex()
             .items_center()
             .justify_between()
@@ -855,18 +888,18 @@ impl Launcher {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(
-                        div()
-                            .mr_2()
-                            .text_xs()
-                            .text_color(palette.muted)
-                            .child(status),
-                    )
                     .child(power_button("Lock", true, palette, cx))
                     .child(power_button("Sleep", false, palette, cx))
                     .child(power_button("Restart", false, palette, cx))
                     .child(power_button("Shut down", false, palette, cx)),
-            )
+            );
+
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(status_strip)
+            .child(footer)
     }
 }
 

@@ -4,7 +4,7 @@
 use futures::channel::mpsc::UnboundedSender;
 use gpui::Window;
 
-use super::Backdrop;
+use super::{Backdrop, ShowTimings};
 use crate::Signal;
 
 /// Resident (hidden-until-hotkey) mode is only available on Windows.
@@ -25,7 +25,9 @@ impl PanelWindow {
         Self
     }
 
-    pub fn show(&self) {}
+    pub fn show(&self) -> ShowTimings {
+        ShowTimings::default()
+    }
 
     pub fn prewarm(&self) {}
 
