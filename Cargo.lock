@@ -3523,6 +3523,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nucleo-matcher"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf33f538733d1a5a3494b836ba913207f14d9d4a1d3cd67030c5061bdd2cac85"
+dependencies = [
+ "memchr",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "num"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3926,10 +3936,22 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "image",
  "log",
+ "octostart-core",
  "raw-window-handle",
  "tray-icon",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "octostart-core"
+version = "0.0.1"
+dependencies = [
+ "log",
+ "nucleo-matcher",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

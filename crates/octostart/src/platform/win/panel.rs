@@ -13,6 +13,12 @@
 //! out of the taskbar and Alt+Tab). So for Mica the tool-window style is
 //! dropped, and a hidden owner window keeps the panel out of both instead:
 //! owned windows get neither a taskbar button nor an Alt+Tab entry.
+//!
+//! Showing and hiding: DWM's own window transitions are disabled (they
+//! animated the panel on top of ours and left a fading glass ghost after
+//! closing). The window is never cloaked: GPUI does not draw cloaked or
+//! hidden windows, so the launcher draws an empty frame first and only then
+//! hides the window; the next show starts from that empty frame.
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -22,9 +28,9 @@ use gpui::{Window, WindowBackgroundAppearance};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMWA_CLOAK, DWMWA_SYSTEMBACKDROP_TYPE,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND, DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -51,6 +57,9 @@ use crate::{PANEL_HEIGHT, PANEL_WIDTH};
 /// Gap between the panel and the taskbar / screen edge, in logical pixels.
 const MARGIN: f32 = 12.;
 
+/// Where the window waits while prewarming: on no monitor.
+const OFF_SCREEN: i32 = -32000;
+
 /// Acrylic tint as (r, g, b, a): close to the dark Start menu's.
 const ACRYLIC_TINT: (u8, u8, u8, u8) = (0x1c, 0x1c, 0x20, 0xb4);
 
@@ -72,6 +81,8 @@ impl PanelWindow {
             // Dark tint for Acrylic/Mica until theming lands.
             set_attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &1u32);
             set_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND);
+            // Our own motion only: no DWM fade/zoom on show and hide.
+            set_attribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &BOOL::from(true));
         }
         let owner = unsafe {
             CreateWindowExW(
@@ -177,7 +188,6 @@ impl PanelWindow {
         unsafe {
             self.place();
             timings.place = start.elapsed();
-            self.set_cloaked(false);
             let _ = ShowWindow(self.hwnd, SW_SHOW);
             timings.show = start.elapsed() - timings.place;
             bring_to_foreground(self.hwnd);
@@ -190,34 +200,33 @@ impl PanelWindow {
         timings
     }
 
-    /// Shows the window invisibly (cloaked) so GPUI creates and sizes its
-    /// swapchain and draws a first frame before the user ever opens the panel.
+    /// Shows the window far off-screen, without activating it, so GPUI
+    /// creates its swapchain and draws (shaping text, rasterizing glyphs and
+    /// uploading icons) before the user opens the panel. Off-screen rather
+    /// than cloaked, because GPUI skips drawing cloaked windows.
     pub fn prewarm(&self) {
         unsafe {
-            self.set_cloaked(true);
-            self.place();
+            let Some(rect) = target_rect() else {
+                return;
+            };
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                OFF_SCREEN,
+                OFF_SCREEN,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                SWP_NOACTIVATE,
+            );
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         }
     }
 
-    /// Makes the panel invisible at once, while it can still render. Used so
-    /// the frame left in the swapchain when hidden is the blank one, and the
-    /// next open never flashes stale content.
-    pub fn cloak(&self) {
-        unsafe { self.set_cloaked(true) };
-    }
-
-    /// Actually hides the window (focus returns to the previous app) and
-    /// uncloaks it, ready for the next show.
+    /// Hides the window; focus returns to the previous app.
     pub fn hide(&self) {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
-            self.set_cloaked(false);
         }
-    }
-
-    unsafe fn set_cloaked(&self, cloaked: bool) {
-        unsafe { set_attribute(self.hwnd, DWMWA_CLOAK, &BOOL::from(cloaked)) };
     }
 
     unsafe fn place(&self) {

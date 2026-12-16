@@ -11,6 +11,29 @@ mod fallback;
 #[cfg(not(windows))]
 pub use fallback::*;
 
+/// Updates from the app index thread.
+pub enum IndexEvent {
+    /// The complete, current app list (replaces the previous one).
+    Apps(Vec<octostart_core::App>),
+    /// Icons for some apps, by app id (none on the dev fallback).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Icons(Vec<(String, std::sync::Arc<gpui::RenderImage>)>),
+}
+
+/// Per-user data (launch history): `%LOCALAPPDATA%\octostart` on Windows,
+/// `$XDG_DATA_HOME/octostart` elsewhere.
+pub fn data_dir() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let base = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+    } else if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        PathBuf::from(xdg)
+    } else {
+        PathBuf::from(std::env::var_os("HOME")?).join(".local/share")
+    };
+    Some(base.join("octostart"))
+}
+
 /// Where the time goes when the panel is shown, for the footer readout.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ShowTimings {
@@ -78,7 +101,7 @@ fn log_file() -> Option<std::fs::File> {
     if !(cfg!(windows) && !cfg!(debug_assertions)) {
         return None;
     }
-    let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("octostart");
+    let dir = data_dir()?;
     std::fs::create_dir_all(&dir).ok()?;
     std::fs::File::create(dir.join("octostart.log")).ok()
 }

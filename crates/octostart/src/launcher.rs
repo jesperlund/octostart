@@ -1,196 +1,48 @@
 //! The Kickoff-style panel: search on top, categories on the left, results on
 //! the right, user and power in the footer.
 //!
-//! Spike scope: entries are a fixed list of built-in Windows apps. The real
-//! app index, fuzzy ranking and file search come in later milestones.
+//! Apps come from the platform's app index (Start Menu shortcuts and Store
+//! apps on Windows), are matched with nucleo and ranked by launch history.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures::StreamExt as _;
 use gpui::{
-    AnimationExt as _, AnyElement, ClickEvent, Context, FocusHandle, Hsla, KeyDownEvent,
-    MouseMoveEvent, Rgba, SharedString, SpringAnimation, Window, div, prelude::*, px, rgb, rgba,
+    AnimationExt as _, AnyElement, ClickEvent, Context, FocusHandle, FontWeight, HighlightStyle,
+    Hsla, ImageSource, KeyDownEvent, MouseMoveEvent, RenderImage, Rgba, ScrollHandle, SharedString,
+    SpringAnimation, StyledText, Window, div, img, prelude::*, px, rgb, rgba,
 };
+use octostart_core::{App, Category, History, Hit, Searcher, highlight_ranges, unix_now};
 
 use crate::motion;
-use crate::platform::{self, Backdrop, PanelWindow};
+use crate::platform::{self, Backdrop, IndexEvent, Indexer, PanelWindow};
 
 /// Fixed row metrics, so highlights can be positioned without measuring.
 const ROW_HEIGHT: f32 = 48.;
 const ROW_GAP: f32 = 2.;
-const CATEGORY_HEIGHT: f32 = 34.;
+const CATEGORY_HEIGHT: f32 = 32.;
 const CATEGORY_GAP: f32 = 2.;
+const ICON_SIZE: f32 = 32.;
+/// Rows after this many appear without an entrance animation (they start off-screen).
+const ANIMATED_ROWS: usize = 16;
+
+/// Search results beyond this many are noise; category lists show everything.
+const MAX_SEARCH_RESULTS: usize = 50;
 
 /// Ignore a toggle that arrives this soon after a blur-hide. Clicking the tray
 /// icon while the panel is open first blurs it (hiding it) and then sends a
 /// toggle, which would otherwise immediately reopen it.
 const REOPEN_DEBOUNCE: Duration = Duration::from_millis(300);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Category {
-    Favorites,
-    All,
-    System,
-    Accessories,
-    Internet,
-    Development,
-}
-
-impl Category {
-    const SIDEBAR: [Category; 6] = [
-        Self::Favorites,
-        Self::All,
-        Self::System,
-        Self::Accessories,
-        Self::Internet,
-        Self::Development,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Favorites => "Favorites",
-            Self::All => "All apps",
-            Self::System => "System",
-            Self::Accessories => "Accessories",
-            Self::Internet => "Internet",
-            Self::Development => "Development",
-        }
-    }
-}
-
-struct Entry {
-    name: &'static str,
-    description: &'static str,
-    category: Category,
-    favorite: bool,
-    /// Passed to `start`: an executable on PATH / App Paths, or a URI.
-    target: &'static str,
-    color: u32,
-}
-
-const fn entry(
-    name: &'static str,
-    description: &'static str,
-    category: Category,
-    favorite: bool,
-    target: &'static str,
-    color: u32,
-) -> Entry {
-    Entry {
-        name,
-        description,
-        category,
-        favorite,
-        target,
-        color,
-    }
-}
-
-const ENTRIES: &[Entry] = &[
-    entry(
-        "Terminal",
-        "Windows Terminal",
-        Category::Development,
-        true,
-        "wt",
-        0x4b5563,
-    ),
-    entry(
-        "File Explorer",
-        "Browse files",
-        Category::System,
-        true,
-        "explorer",
-        0xeab308,
-    ),
-    entry(
-        "Microsoft Edge",
-        "Web browser",
-        Category::Internet,
-        true,
-        "msedge",
-        0x0ea5e9,
-    ),
-    entry(
-        "Settings",
-        "Windows settings",
-        Category::System,
-        true,
-        "ms-settings:",
-        0x6b7280,
-    ),
-    entry(
-        "Notepad",
-        "Plain text editor",
-        Category::Accessories,
-        true,
-        "notepad",
-        0x3b82f6,
-    ),
-    entry(
-        "Calculator",
-        "Calculator",
-        Category::Accessories,
-        false,
-        "calc",
-        0x64748b,
-    ),
-    entry(
-        "Paint",
-        "Draw and edit images",
-        Category::Accessories,
-        false,
-        "mspaint",
-        0xec4899,
-    ),
-    entry(
-        "Snipping Tool",
-        "Screenshots",
-        Category::Accessories,
-        false,
-        "ms-screenclip:",
-        0xa855f7,
-    ),
-    entry(
-        "Task Manager",
-        "Processes and performance",
-        Category::System,
-        false,
-        "taskmgr",
-        0x22c55e,
-    ),
-    entry(
-        "Control Panel",
-        "Classic settings",
-        Category::System,
-        false,
-        "control",
-        0x2563eb,
-    ),
-    entry(
-        "Command Prompt",
-        "cmd.exe",
-        Category::Development,
-        false,
-        "cmd",
-        0x1f2937,
-    ),
-    entry(
-        "PowerShell",
-        "Windows PowerShell",
-        Category::Development,
-        false,
-        "powershell",
-        0x1d4ed8,
-    ),
-    entry(
-        "Registry Editor",
-        "regedit",
-        Category::Development,
-        false,
-        "regedit",
-        0x0891b2,
-    ),
-];
+/// Opening the panel rescans the apps in the background if the last scan is older.
+const RESCAN_AFTER: Duration = Duration::from_secs(60);
+/// If the frame that hides the content never comes, hide the window anyway.
+const HIDE_FALLBACK: Duration = Duration::from_millis(250);
+/// After the index changes, draw once off-screen this much later (see `schedule_prewarm`).
+const PREWARM_DELAY: Duration = Duration::from_millis(400);
+const PREWARM_FRAMES: Duration = Duration::from_millis(250);
 
 /// Hotkey-to-visible time, split up so slow steps can be spotted on real hardware.
 #[derive(Clone, Copy)]
@@ -218,7 +70,9 @@ impl std::fmt::Display for ShowLatency {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Phase {
-    /// Not on screen; renders an empty panel so that is what the next show reveals.
+    /// Not on screen. Still renders the (reset) content, fully transparent, so
+    /// the last frame drawn before hiding is empty glass and text layouts stay
+    /// cached for the next open.
     Hidden,
     Open,
     /// Playing the close animation; hidden when it ends.
@@ -231,15 +85,32 @@ pub struct Launcher {
     backdrop: Backdrop,
     phase: Phase,
     /// Bumped on every open; part of the content's element id, so each open
-    /// remounts the content and replays its entrance animations.
+    /// remounts the content and replays its entrance animation.
     generation: u64,
-    /// Bumped when the list is replaced (open, category switch) to replay the row stagger.
+    /// Bumped when the list is replaced by a category switch, to replay the rows' entrance.
     list_epoch: u64,
-    /// Delay before the first row appears in the current list reveal.
-    list_delay: Duration,
+    /// Whether the current list entered by a category switch (rows rise) or with the panel.
+    list_swapped: bool,
+    /// Set when the content was emptied for hiding: the next drawn frame hides the window.
+    hide_after_frame: bool,
+    prewarm_token: u64,
+    /// Device pixels per logical pixel, for snapping animation offsets.
+    scale: f32,
+
     query: String,
     category: Category,
     selected: usize,
+    hits: Vec<Hit>,
+    scroll: ScrollHandle,
+
+    apps: Vec<App>,
+    icons: HashMap<String, Arc<RenderImage>>,
+    indexer: Indexer,
+    last_scan: Instant,
+    searcher: Searcher,
+    history: History,
+    history_path: Option<PathBuf>,
+
     /// Set when a toggle shows the panel; consumed by the next render.
     render_requested_at: Option<Instant>,
     show_latency: Option<ShowLatency>,
@@ -268,25 +139,28 @@ impl Launcher {
         })
         .detach();
 
-        if platform::RESIDENT {
-            // Create the swapchain and draw a first (blank) frame now, invisibly,
-            // instead of on the first Win key press.
-            panel.prewarm();
-            cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(150))
-                    .await;
-                this.update(cx, |this, _| {
-                    if this.phase == Phase::Hidden && this.generation == 0 {
-                        this.panel.hide();
-                    }
-                })
-                .ok();
-            })
-            .detach();
-        }
+        let scale = window.scale_factor();
+        let (tx, mut index_events) = futures::channel::mpsc::unbounded();
+        let indexer = platform::start_indexer((ICON_SIZE * scale).round() as u32, tx);
+        cx.spawn(async move |this, cx| {
+            while let Some(event) = index_events.next().await {
+                if this
+                    .update(cx, |this, cx| this.apply_index_event(event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
 
-        Self {
+        let history_path = platform::data_dir().map(|dir| dir.join("history.json"));
+        let history = history_path
+            .as_deref()
+            .map(History::load)
+            .unwrap_or_default();
+
+        let mut this = Self {
             focus_handle,
             panel,
             backdrop,
@@ -297,15 +171,87 @@ impl Launcher {
             },
             generation: 0,
             list_epoch: 0,
-            list_delay: Duration::from_millis(40),
+            list_swapped: false,
+            hide_after_frame: false,
+            prewarm_token: 0,
+            scale,
             query: String::new(),
             category: Category::Favorites,
             selected: 0,
+            hits: Vec::new(),
+            scroll: ScrollHandle::new(),
+            apps: Vec::new(),
+            icons: HashMap::new(),
+            indexer,
+            last_scan: Instant::now(),
+            searcher: Searcher::default(),
+            history,
+            history_path,
             render_requested_at: None,
             show_latency: None,
             blur_hidden_at: None,
             user_name: platform::user_name().into(),
+        };
+        this.schedule_prewarm(Duration::ZERO, cx);
+        this
+    }
+
+    fn apply_index_event(&mut self, event: IndexEvent, cx: &mut Context<Self>) {
+        match event {
+            IndexEvent::Apps(apps) => {
+                let selected_id = self.selected_app().map(|app| app.id.clone());
+                self.apps = apps;
+                self.refresh();
+                // Keep the selection on the same app if it is still listed.
+                if let Some(ix) = selected_id
+                    .and_then(|id| self.hits.iter().position(|hit| self.apps[hit.app].id == id))
+                {
+                    self.selected = ix;
+                }
+            }
+            IndexEvent::Icons(icons) => self.icons.extend(icons),
         }
+        cx.notify();
+        self.schedule_prewarm(PREWARM_DELAY, cx);
+    }
+
+    /// While hidden, draws a few frames off-screen so the next open finds
+    /// text shaped and icons uploaded instead of doing it in its first frame.
+    fn schedule_prewarm(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        if !platform::RESIDENT || self.phase != Phase::Hidden {
+            return;
+        }
+        self.prewarm_token += 1;
+        let (token, generation) = (self.prewarm_token, self.generation);
+        let still_hidden = move |this: &Self| {
+            this.phase == Phase::Hidden
+                && this.generation == generation
+                && this.prewarm_token == token
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let started = this
+                .update(cx, |this, cx| {
+                    let ok = still_hidden(this);
+                    if ok {
+                        this.panel.prewarm();
+                        cx.notify();
+                    }
+                    ok
+                })
+                .unwrap_or(false);
+            if !started {
+                return;
+            }
+            cx.background_executor().timer(PREWARM_FRAMES).await;
+            this.update(cx, |this, _| {
+                if still_hidden(this) {
+                    this.panel.hide();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn toggle(&mut self, at: Instant, window: &mut Window, cx: &mut Context<Self>) {
@@ -327,13 +273,13 @@ impl Launcher {
     fn open(&mut self, at: Instant, window: &mut Window, cx: &mut Context<Self>) {
         self.reset();
         self.phase = Phase::Open;
+        self.hide_after_frame = false;
         self.generation += 1;
-        self.list_epoch += 1;
-        self.list_delay = Duration::from_millis(40);
+        self.list_swapped = false;
         let wake = at.elapsed();
+        // The window shows the empty frame drawn before it was hidden; the
+        // content fades in over it from the next frame on.
         let steps = self.panel.show();
-        // The panel is on screen now (showing the blank frame left when it was
-        // hidden); content follows on the next frame.
         let latency = ShowLatency {
             total: at.elapsed(),
             wake,
@@ -343,6 +289,10 @@ impl Launcher {
         self.show_latency = Some(latency);
         self.render_requested_at = Some(at);
         window.focus(&self.focus_handle, cx);
+        if self.last_scan.elapsed() > RESCAN_AFTER {
+            self.last_scan = Instant::now();
+            self.indexer.rescan();
+        }
         cx.notify();
     }
 
@@ -372,22 +322,29 @@ impl Launcher {
         .detach();
     }
 
-    /// Immediate close (launch, click outside). The window is cloaked at once,
-    /// renders a blank frame while invisible, and is hidden shortly after, so
-    /// the next open never flashes the old content.
+    /// Immediate close (launch, click outside, end of the close animation).
+    ///
+    /// The content goes transparent first; the window is hidden only once
+    /// that empty frame has been drawn (see `render`), so the swapchain never
+    /// keeps stale content for the next open to flash.
     fn hide_now(&mut self, cx: &mut Context<Self>) {
         if !platform::RESIDENT {
             return;
         }
         self.phase = Phase::Hidden;
-        self.panel.cloak();
         self.reset();
+        self.hide_after_frame = true;
         cx.notify();
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(motion::HIDE_SETTLE).await;
+            cx.background_executor().timer(HIDE_FALLBACK).await;
             this.update(cx, |this, _| {
-                if this.phase == Phase::Hidden && this.generation == generation {
+                if this.phase == Phase::Hidden
+                    && this.generation == generation
+                    && this.hide_after_frame
+                {
+                    log::warn!("no frame drawn while hiding; hiding anyway");
+                    this.hide_after_frame = false;
                     this.panel.hide();
                 }
             })
@@ -400,47 +357,78 @@ impl Launcher {
         self.query.clear();
         self.category = Category::Favorites;
         self.selected = 0;
+        self.refresh();
+        self.scroll.set_offset(gpui::Point::default());
+    }
+
+    /// Recomputes the results for the current query and category.
+    fn refresh(&mut self) {
+        self.hits = self.searcher.search(
+            &self.apps,
+            &self.query,
+            self.category,
+            &self.history,
+            unix_now(),
+        );
+        if !self.query.trim().is_empty() {
+            self.hits.truncate(MAX_SEARCH_RESULTS);
+        }
+        self.selected = self.selected.min(self.hits.len().saturating_sub(1));
+    }
+
+    fn query_changed(&mut self) {
+        self.selected = 0;
+        self.refresh();
+        self.scroll.set_offset(gpui::Point::default());
+    }
+
+    fn selected_app(&self) -> Option<&App> {
+        self.hits.get(self.selected).map(|hit| &self.apps[hit.app])
+    }
+
+    /// Favorites and All, then every category that has apps.
+    fn sidebar(&self) -> Vec<Category> {
+        Category::ALL
+            .into_iter()
+            .filter(|category| {
+                matches!(category, Category::Favorites | Category::All)
+                    || self.apps.iter().any(|app| app.category == *category)
+            })
+            .collect()
     }
 
     fn set_category(&mut self, category: Category) {
         if category != self.category || !self.query.is_empty() {
             self.list_epoch += 1;
-            self.list_delay = Duration::ZERO;
+            self.list_swapped = true;
         }
         self.category = category;
         self.query.clear();
-        self.selected = 0;
+        self.query_changed();
     }
 
-    fn results(&self) -> Vec<&'static Entry> {
-        let query = self.query.trim().to_lowercase();
-        if !query.is_empty() {
-            // Placeholder matching; nucleo fuzzy matching + frecency come later.
-            return ENTRIES
-                .iter()
-                .filter(|e| {
-                    e.name.to_lowercase().contains(&query)
-                        || e.description.to_lowercase().contains(&query)
-                })
-                .collect();
-        }
-        let mut entries: Vec<_> = ENTRIES
-            .iter()
-            .filter(|e| match self.category {
-                Category::Favorites => e.favorite,
-                Category::All => true,
-                other => e.category == other,
+    fn select(&mut self, ix: usize) {
+        self.selected = ix;
+        // Child 0 of the list is the selection highlight.
+        self.scroll.scroll_to_item(ix + 1);
+    }
+
+    fn launch(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(app) = self.hits.get(ix).map(|hit| self.apps[hit.app].clone()) else {
+            return;
+        };
+        log::info!("launching {} ({})", app.name, app.id);
+        platform::launch_app(&app);
+        self.history.record(&app.id, unix_now());
+        if let Some(path) = self.history_path.clone() {
+            let json = self.history.to_json();
+            cx.background_spawn(async move {
+                if let Err(error) = History::save_json(&json, &path) {
+                    log::warn!("cannot save launch history: {error}");
+                }
             })
-            .collect();
-        if self.category != Category::Favorites {
-            entries.sort_by_key(|e| e.name);
+            .detach();
         }
-        entries
-    }
-
-    fn launch(&mut self, entry: &Entry, cx: &mut Context<Self>) {
-        log::info!("launching {}", entry.name);
-        platform::launch(entry.target);
         self.hide_now(cx);
     }
 
@@ -450,25 +438,25 @@ impl Launcher {
         }
         let keystroke = &event.keystroke;
         let mods = keystroke.modifiers;
-        let count = self.results().len();
+        let count = self.hits.len();
         match keystroke.key.as_str() {
             "escape" => {
                 if self.query.is_empty() {
                     self.close(cx);
                 } else {
                     self.query.clear();
-                    self.selected = 0;
+                    self.query_changed();
                 }
             }
-            "enter" => {
-                if let Some(entry) = self.results().get(self.selected).copied() {
-                    self.launch(entry, cx);
-                }
-            }
-            "up" if count > 0 => self.selected = (self.selected + count - 1) % count,
-            "down" if count > 0 => self.selected = (self.selected + 1) % count,
+            "enter" => self.launch(self.selected, cx),
+            "up" if count > 0 => self.select((self.selected + count - 1) % count),
+            "down" if count > 0 => self.select((self.selected + 1) % count),
+            "home" if count > 0 => self.select(0),
+            "end" if count > 0 => self.select(count - 1),
+            "pageup" if count > 0 => self.select(self.selected.saturating_sub(8)),
+            "pagedown" if count > 0 => self.select((self.selected + 8).min(count - 1)),
             "tab" => {
-                let sidebar = &Category::SIDEBAR;
+                let sidebar = self.sidebar();
                 let ix = sidebar
                     .iter()
                     .position(|c| *c == self.category)
@@ -482,7 +470,7 @@ impl Launcher {
                 } else {
                     self.query.pop();
                 }
-                self.selected = 0;
+                self.query_changed();
             }
             // Spike-only: cycle the backdrop to compare materials on real hardware.
             "f2" => {
@@ -499,7 +487,7 @@ impl Launcher {
                 match typed {
                     Some(text) => {
                         self.query.push_str(text);
-                        self.selected = 0;
+                        self.query_changed();
                     }
                     None => return,
                 }
@@ -546,12 +534,28 @@ impl Palette {
 }
 
 impl Render for Launcher {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(at) = self.render_requested_at.take() {
             log::info!(
                 "hotkey -> first content render: {:.2} ms",
                 at.elapsed().as_secs_f64() * 1000.
             );
+        }
+        self.scale = window.scale_factor();
+
+        // This frame is the empty one. Next-frame callbacks run before the
+        // next frame is drawn, i.e. after this one has been presented.
+        if self.phase == Phase::Hidden && self.hide_after_frame {
+            self.hide_after_frame = false;
+            let (this, generation) = (cx.entity().downgrade(), self.generation);
+            window.on_next_frame(move |_, cx| {
+                this.update(cx, |this, _| {
+                    if this.phase == Phase::Hidden && this.generation == generation {
+                        this.panel.hide();
+                    }
+                })
+                .ok();
+            });
         }
 
         let palette = Palette::new(self.backdrop);
@@ -566,15 +570,17 @@ impl Render for Launcher {
             .text_color(palette.text)
             .text_sm();
 
-        match self.phase {
-            Phase::Hidden => root,
-            Phase::Open => root.child(self.render_content(&palette, cx)),
-            Phase::Closing => root.child(motion::dismiss(
-                self.render_content(&palette, cx),
-                ("closing", self.generation),
-                10.,
-            )),
-        }
+        let content = self.render_content(&palette, cx);
+        let content = match self.phase {
+            Phase::Hidden => content.opacity(0.).into_any_element(),
+            Phase::Open => {
+                motion::open(content, ("open", self.generation), self.scale).into_any_element()
+            }
+            Phase::Closing => {
+                motion::close(content, ("close", self.generation), self.scale).into_any_element()
+            }
+        };
+        root.child(content)
     }
 }
 
@@ -584,50 +590,31 @@ impl Launcher {
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let results = self.results();
         div()
             .id(("panel", self.generation))
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .child(motion::reveal(
-                self.render_search(palette),
-                "search",
-                Duration::ZERO,
-                10.,
-            ))
+            .child(self.render_search(palette))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h(px(0.))
-                    .child(motion::reveal(
-                        self.render_sidebar(palette, cx),
-                        "sidebar",
-                        Duration::from_millis(30),
-                        10.,
-                    ))
-                    .child(self.render_results(&results, palette, cx)),
+                    .child(self.render_sidebar(palette, cx))
+                    .child(self.render_results(palette, cx)),
             )
-            .child(motion::reveal(
-                self.render_footer(palette, cx),
-                "footer",
-                Duration::from_millis(60),
-                6.,
-            ))
+            .child(self.render_footer(palette, cx))
     }
 
     fn render_search(&self, palette: &Palette) -> gpui::Div {
         let (text, color) = if self.query.is_empty() {
-            (
-                "Type to search apps, files and settings".into(),
-                palette.muted,
-            )
+            ("Type to search apps".into(), palette.muted)
         } else {
             (SharedString::from(self.query.clone()), palette.text)
         };
-        div().relative().p_3().child(
+        div().p_3().child(
             div()
                 .flex()
                 .items_center()
@@ -651,9 +638,10 @@ impl Launcher {
         )
     }
 
-    fn render_sidebar(&self, palette: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_sidebar(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let searching = !self.query.is_empty();
-        let active_ix = Category::SIDEBAR
+        let sidebar = self.sidebar();
+        let active_ix = sidebar
             .iter()
             .position(|c| *c == self.category)
             .unwrap_or(0);
@@ -686,7 +674,7 @@ impl Launcher {
                         ),
                 )
             })
-            .children(Category::SIDEBAR.into_iter().map(|category| {
+            .children(sidebar.into_iter().map(|category| {
                 let active = !searching && category == self.category;
                 div()
                     .id(category.label())
@@ -708,104 +696,169 @@ impl Launcher {
             }));
 
         div()
-            .relative()
             .w(px(168.))
+            .flex_none()
             .p_2()
             .bg(palette.sidebar)
             .child(items)
     }
 
-    fn render_results(
-        &self,
-        results: &[&'static Entry],
-        palette: &Palette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_results(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let heading = if self.query.is_empty() {
             self.category.label().to_string()
         } else {
             format!("Results for “{}”", self.query)
         };
-        let base = self.list_delay;
+        let rise = self.list_swapped;
+        let scale = self.scale;
 
         let rows = div()
             .id(("list", self.list_epoch))
-            .relative()
-            .flex()
-            .flex_col()
-            .gap(px(ROW_GAP))
-            .when(!results.is_empty(), |d| {
-                d.child(self.render_selection(palette, base))
-            })
-            .children(results.iter().enumerate().map(|(ix, entry)| {
-                let entry: &'static Entry = entry;
-                let row = div()
-                    .id(ix)
+            .track_scroll(&self.scroll)
+            .overflow_y_scroll()
+            .flex_1()
+            .min_h(px(0.))
+            .child(
+                div()
                     .relative()
                     .flex()
-                    .items_center()
-                    .gap_3()
-                    .h(px(ROW_HEIGHT))
-                    .px_3()
-                    .rounded_md()
-                    .child(app_tile(entry))
-                    .child(
-                        div().flex().flex_col().child(entry.name).child(
-                            div()
-                                .text_xs()
-                                .text_color(palette.muted)
-                                .child(entry.description),
-                        ),
-                    )
-                    // Hover moves the selection, so the highlight follows the mouse.
-                    .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
-                        if this.selected != ix {
-                            this.selected = ix;
-                            cx.notify();
+                    .flex_col()
+                    .gap(px(ROW_GAP))
+                    .when(!self.hits.is_empty(), |d| {
+                        d.child(self.render_selection(palette))
+                    })
+                    .children(self.hits.iter().enumerate().map(|(ix, hit)| {
+                        let row = self.render_row(ix, hit, palette, cx);
+                        if ix < ANIMATED_ROWS {
+                            motion::row(row, ("row", ix), ix, rise, scale).into_any_element()
+                        } else {
+                            row.into_any_element()
                         }
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.launch(entry, cx);
-                    }));
-                motion::reveal(row, ("row", ix), motion::row_delay(base, ix), 12.)
-            }));
+                    })),
+            );
 
         div()
-            .id("results")
             .flex()
             .flex_col()
             .flex_1()
+            .min_w(px(0.))
             .gap_1()
             .p_2()
-            .overflow_y_scroll()
-            .child(motion::reveal(
+            .child(
                 div()
-                    .relative()
                     .px_3()
                     .text_xs()
                     .text_color(palette.muted)
                     .child(heading),
-                ("heading", self.list_epoch),
-                base,
-                6.,
-            ))
-            .when(results.is_empty(), |d| {
-                d.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .text_color(palette.muted)
-                        .child("No matches"),
-                )
+            )
+            .when(self.hits.is_empty(), |d| {
+                let message = if self.apps.is_empty() {
+                    "Indexing apps…"
+                } else {
+                    "No matches"
+                };
+                d.child(div().px_3().py_2().text_color(palette.muted).child(message))
             })
             .child(rows)
     }
 
-    /// The selected-row highlight: one element that glides between rows on a
-    /// spring, faded in together with the first row.
-    fn render_selection(&self, palette: &Palette, base: Duration) -> AnyElement {
+    fn render_row(
+        &self,
+        ix: usize,
+        hit: &Hit,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let app = &self.apps[hit.app];
+        let highlights = highlight_ranges(&app.name, &hit.indices)
+            .into_iter()
+            .map(|range| {
+                (
+                    range,
+                    HighlightStyle {
+                        color: Some(palette.accent.into()),
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        ..Default::default()
+                    },
+                )
+            });
+        let name = StyledText::new(app.name.clone()).with_highlights(highlights);
+        let detail: SharedString = if app.detail.is_empty() {
+            app.category.label().into()
+        } else {
+            app.detail.clone().into()
+        };
+
+        div()
+            .id(("app", ix))
+            .relative()
+            .flex()
+            .items_center()
+            .gap_3()
+            .h(px(ROW_HEIGHT))
+            .px_3()
+            .rounded_md()
+            .child(self.app_icon(app))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w(px(0.))
+                    .child(div().truncate().child(name))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child(detail),
+                    ),
+            )
+            // Hover moves the selection, so the highlight follows the mouse.
+            .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                if this.selected != ix {
+                    this.selected = ix;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.launch(ix, cx);
+            }))
+    }
+
+    /// The app's own icon, or a colored letter tile until (or unless) it loads.
+    fn app_icon(&self, app: &App) -> AnyElement {
+        if let Some(icon) = self.icons.get(&app.id) {
+            return img(ImageSource::Render(icon.clone()))
+                .size(px(ICON_SIZE))
+                .flex_none()
+                .into_any_element();
+        }
+        let hue = app.id.bytes().fold(0u32, |hash, byte| {
+            hash.wrapping_mul(31).wrapping_add(byte as u32)
+        }) % 360;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(ICON_SIZE))
+            .rounded_md()
+            .bg(gpui::hsla(hue as f32 / 360., 0.45, 0.42, 1.))
+            .text_color(rgb(0xffffff))
+            .child(
+                app.name
+                    .chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_default(),
+            )
+            .into_any_element()
+    }
+
+    /// The selected-row highlight: one element that glides between rows on a spring.
+    fn render_selection(&self, palette: &Palette) -> AnyElement {
         let top = self.selected as f32 * (ROW_HEIGHT + ROW_GAP);
-        let highlight = div()
+        div()
             .absolute()
             .left_0()
             .right_0()
@@ -818,20 +871,8 @@ impl Launcher {
                     .to(px(top))
                     .with_epsilon(0.25),
                 |highlight, top| highlight.top(top),
-            );
-        motion::reveal(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .child(highlight),
-            "selection-reveal",
-            base,
-            0.,
-        )
-        .into_any_element()
+            )
+            .into_any_element()
     }
 
     fn render_footer(&self, palette: &Palette, cx: &mut Context<Self>) -> gpui::Div {
@@ -844,7 +885,11 @@ impl Launcher {
             .into();
         let status = match self.show_latency {
             Some(latency) => format!("{} (F2) · {latency}", self.backdrop.label()),
-            None => format!("{} backdrop (F2)", self.backdrop.label()),
+            None => format!(
+                "{} apps · {} backdrop (F2)",
+                self.apps.len(),
+                self.backdrop.label()
+            ),
         };
 
         let status_strip = div()
@@ -894,12 +939,7 @@ impl Launcher {
                     .child(power_button("Shut down", false, palette, cx)),
             );
 
-        div()
-            .relative()
-            .flex()
-            .flex_col()
-            .child(status_strip)
-            .child(footer)
+        div().flex().flex_col().child(status_strip).child(footer)
     }
 }
 
@@ -933,30 +973,18 @@ fn power_button(
         .when(enabled, |d| {
             d.hover(|s| s.bg(palette.hover))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    platform::launch("rundll32.exe user32.dll,LockWorkStation");
+                    platform::run_command("rundll32.exe user32.dll,LockWorkStation");
                     this.hide_now(cx);
                 }))
         })
         .child(label)
 }
 
-/// Colored letter tile standing in for the real app icon.
-fn app_tile(entry: &Entry) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(32.))
-        .rounded_md()
-        .bg(rgb(entry.color))
-        .text_color(rgb(0xffffff))
-        .child(entry.name[..1].to_string())
-}
-
 fn search_glyph(color: Hsla) -> impl IntoElement {
     // A drawn magnifier, so the spike doesn't depend on an icon font.
     div()
         .relative()
+        .flex_none()
         .size(px(16.))
         .child(
             div()

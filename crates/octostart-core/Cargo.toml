@@ -1,0 +1,13 @@
+[package]
+name = "octostart-core"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Platform-independent app model, categorisation, fuzzy ranking and launch history for Octostart"
+
+[dependencies]
+nucleo-matcher.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true

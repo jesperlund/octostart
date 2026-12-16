@@ -31,7 +31,7 @@ A fast, simple replacement for the Windows 11 Start menu, built with [GPUI](http
 - **Installed apps**: `.lnk` files from the per-user and all-users Start Menu folders, plus UWP/Store apps (via `shell:AppsFolder` / `IShellItem` enumeration). Icons are extracted once and cached on disk.
 - **Files and folders**: the **Everything SDK** (voidtools IPC) when Everything is running. Otherwise only recent files are shown, and the UI hints that installing Everything enables full search.
 - **System actions**: lock, sleep, restart, shut down, sign out, and `ms-settings:` pages.
-- **Ranking**: fuzzy matching (`nucleo-matcher`) combined with **frecency** (a launch count with time decay, stored in `%LOCALAPPDATA%\octostart\history`).
+- **Ranking**: fuzzy matching (`nucleo-matcher`) combined with **frecency** (a launch count with time decay, stored in `%LOCALAPPDATA%\octostart\history.json`).
 - **Categories**: **auto-categorized** by heuristics (a known-apps table, publisher, exe name, Start Menu folder) and **overridable** in the config.
 - **Favorites**: the Favs view is the default when the query is empty. It's seeded on first run by **importing the Windows 11 Start pins**, then managed in the config.
 
@@ -87,7 +87,7 @@ everything = true
 ## 7. Milestones
 
 1. **Spike**: a GPUI window with a Mica backdrop, shown and hidden by the Win key hook, from a tray daemon.
-2. **Core**: app indexing (lnk + UWP), fuzzy search with frecency, and launching.
+2. **Core**: app indexing (lnk + UWP), fuzzy search with frecency, and launching. *Done:* the index enumerates `shell:AppsFolder` (the same list as Start's "All apps") on an STA thread, icons come from `IShellItemImageFactory`, and launching goes through `ShellExecuteEx("shell:AppsFolder\<id>")`. Search, ranking and categories are in the GUI-free `octostart-core` crate.
 3. **Kickoff UI**: sidebar categories, favorites, footer, keyboard navigation.
 4. **Providers**: Everything file search and system actions.
 5. **Polish**: themes, config hot-reload, positioning, Start pin import.

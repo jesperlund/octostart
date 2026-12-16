@@ -1,5 +1,6 @@
 //! Windows implementation: Win key hook, tray icon and panel window control.
 
+mod apps;
 mod hook;
 mod panel;
 mod tray;
@@ -14,6 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
+pub use apps::{Indexer, launch_app, start_indexer};
 pub use panel::{PanelWindow, animations_enabled};
 
 use crate::Signal;
@@ -66,15 +68,13 @@ pub fn start_input_thread(tx: UnboundedSender<Signal>) {
         .expect("failed to spawn input thread");
 }
 
-/// Starts an app, document or URI the way the Run dialog would (`start`).
-pub fn launch(target: &str) {
+/// Runs a fixed command line through `cmd /C start` (power actions).
+pub fn run_command(target: &str) {
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    // Spike-only: real launching (ShellExecuteEx / IShellItem activation) comes
-    // with the app index.
     let result = std::process::Command::new("cmd")
         // raw_arg: cmd.exe does not understand Rust's \" escaping. Targets are
-        // fixed spike entries, never user input.
+        // fixed strings in the code, never user input.
         .raw_arg(format!(r#"/C start "" {target}"#))
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();

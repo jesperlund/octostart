@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/octostart"]
+members = ["crates/octostart", "crates/octostart-core"]
 
 [workspace.package]
 edition = "2024"
@@ -12,6 +12,11 @@ repository = "https://github.com/jesperlund/octostart"
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 futures = "0.3"
+nucleo-matcher = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = "0.25"
+octostart-core = { path = "crates/octostart-core" }
 log = "0.4"
 env_logger = "0.11"
 raw-window-handle = "0.6"
