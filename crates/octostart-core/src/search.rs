@@ -160,7 +160,11 @@ fn browse(apps: &[App], category: Category, history: &History, now: u64) -> Vec<
         let mut listed: Vec<usize> = (0..apps.len())
             .filter(|&ix| category.contains(apps[ix].category))
             .collect();
-        listed.sort_by(|&a, &b| by_name(&apps[a], &apps[b]));
+        // Settings pages keep the Settings app's own order (System, Bluetooth
+        // & devices, ...); everything else is alphabetical.
+        if category != Category::Settings {
+            listed.sort_by(|&a, &b| by_name(&apps[a], &apps[b]));
+        }
         return listed.into_iter().map(Hit::plain).collect();
     }
 

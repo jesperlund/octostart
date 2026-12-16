@@ -64,6 +64,7 @@ pub fn start_indexer(_icon_px: u32, events: UnboundedSender<IndexEvent>) -> Inde
         if apps.len() < 5 || std::env::var_os("OCTOSTART_DEMO_APPS").is_some() {
             apps = demo_apps();
         }
+        apps.extend(octostart_core::settings_pages());
         let _ = events.unbounded_send(IndexEvent::Apps(apps));
     });
     Indexer

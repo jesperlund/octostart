@@ -1,5 +1,14 @@
 use crate::Category;
 
+/// What launching an entry does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// An installed app.
+    App,
+    /// A page of the Windows Settings app; the id is its `ms-settings:` URI.
+    Setting,
+}
+
 /// One launchable entry from the platform's app index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct App {
@@ -15,6 +24,7 @@ pub struct App {
     /// Extra search terms that are matched but not shown, such as `cmd` for
     /// Command Prompt or an executable's file name.
     pub keywords: Vec<String>,
+    pub kind: Kind,
 }
 
 impl App {
@@ -32,6 +42,7 @@ impl App {
             detail: detail.into(),
             category,
             keywords,
+            kind: Kind::App,
         }
     }
 

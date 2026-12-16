@@ -16,7 +16,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
-use octostart_core::App;
+use octostart_core::{App, Kind};
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
@@ -75,7 +75,8 @@ fn run(icon_px: u32, requests: Receiver<()>, events: UnboundedSender<IndexEvent>
         let started = std::time::Instant::now();
         match unsafe { scan() } {
             Ok(items) => {
-                let apps: Vec<App> = items.iter().map(|(app, _)| app.clone()).collect();
+                let mut apps: Vec<App> = items.iter().map(|(app, _)| app.clone()).collect();
+                apps.extend(octostart_core::settings_pages());
                 log::info!(
                     "app index: {} apps in {:.0} ms",
                     apps.len(),
@@ -287,8 +288,12 @@ fn unpremultiply(bgra: &mut [u8]) {
 
 /// Launches through the shell, exactly like clicking the app in Start, so
 /// packaged apps, shortcuts with arguments and "run as" settings all work.
+/// Settings pages open their `ms-settings:` URI.
 pub fn launch_app(app: &App) {
-    let target = format!(r"shell:AppsFolder\{}", app.id);
+    let target = match app.kind {
+        Kind::App => format!(r"shell:AppsFolder\{}", app.id),
+        Kind::Setting => app.id.clone(),
+    };
     // ShellExecuteEx can block for a moment (and needs COM): keep it off the UI thread.
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);

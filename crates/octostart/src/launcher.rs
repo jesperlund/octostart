@@ -15,7 +15,7 @@ use gpui::{
     Hsla, ImageSource, KeyDownEvent, MouseMoveEvent, RenderImage, Rgba, ScrollHandle, SharedString,
     SpringAnimation, StyledText, Window, div, img, prelude::*, px, rgb, rgba,
 };
-use octostart_core::{App, Category, History, Hit, Searcher, highlight_ranges, unix_now};
+use octostart_core::{App, Category, History, Hit, Kind, Searcher, highlight_ranges, unix_now};
 
 use crate::motion;
 use crate::platform::{self, Backdrop, IndexEvent, Indexer, PanelWindow};
@@ -105,6 +105,8 @@ pub struct Launcher {
 
     apps: Vec<App>,
     icons: HashMap<String, Arc<RenderImage>>,
+    /// The Settings app's id: its icon is shown for Settings pages.
+    settings_app: Option<String>,
     indexer: Indexer,
     last_scan: Instant,
     searcher: Searcher,
@@ -182,6 +184,7 @@ impl Launcher {
             scroll: ScrollHandle::new(),
             apps: Vec::new(),
             icons: HashMap::new(),
+            settings_app: None,
             indexer,
             last_scan: Instant::now(),
             searcher: Searcher::default(),
@@ -201,6 +204,11 @@ impl Launcher {
             IndexEvent::Apps(apps) => {
                 let selected_id = self.selected_app().map(|app| app.id.clone());
                 self.apps = apps;
+                self.settings_app = self
+                    .apps
+                    .iter()
+                    .find(|app| app.kind == Kind::App && app.name.eq_ignore_ascii_case("settings"))
+                    .map(|app| app.id.clone());
                 self.refresh();
                 // Keep the selection on the same app if it is still listed.
                 if let Some(ix) = selected_id
@@ -610,7 +618,7 @@ impl Launcher {
 
     fn render_search(&self, palette: &Palette) -> gpui::Div {
         let (text, color) = if self.query.is_empty() {
-            ("Type to search apps".into(), palette.muted)
+            ("Type to search apps and settings".into(), palette.muted)
         } else {
             (SharedString::from(self.query.clone()), palette.text)
         };
@@ -827,7 +835,11 @@ impl Launcher {
 
     /// The app's own icon, or a colored letter tile until (or unless) it loads.
     fn app_icon(&self, app: &App) -> AnyElement {
-        if let Some(icon) = self.icons.get(&app.id) {
+        let icon_id = match app.kind {
+            Kind::App => Some(&app.id),
+            Kind::Setting => self.settings_app.as_ref(),
+        };
+        if let Some(icon) = icon_id.and_then(|id| self.icons.get(id)) {
             return img(ImageSource::Render(icon.clone()))
                 .size(px(ICON_SIZE))
                 .flex_none()
@@ -887,7 +899,7 @@ impl Launcher {
             Some(latency) => format!("{} (F2) · {latency}", self.backdrop.label()),
             None => format!(
                 "{} apps · {} backdrop (F2)",
-                self.apps.len(),
+                self.apps.iter().filter(|app| app.kind == Kind::App).count(),
                 self.backdrop.label()
             ),
         };

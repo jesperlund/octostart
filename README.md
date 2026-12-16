@@ -18,7 +18,7 @@ Plasma's Kickoff and Omarchy. See [DESIGN.md](DESIGN.md) for the design decision
 
 | Key | Action |
 |---|---|
-| type | fuzzy search across all apps (`vsc` finds Visual Studio Code, `cmd` finds Command Prompt) |
+| type | fuzzy search across apps and Settings pages (`vsc` finds Visual Studio Code, `cmd` finds Command Prompt, `refresh rate` finds Advanced display) |
 | ↑ / ↓, PgUp / PgDn, Home / End | move selection |
 | Enter | launch |
 | Tab / Shift+Tab | next / previous category |
@@ -31,6 +31,13 @@ rescanned when the panel opens if the last scan is over a minute old.
 Categories are guessed from app names. Favorites shows your most-launched apps,
 topped up with common defaults until Start pins can be imported. Launch history
 is kept in `%LOCALAPPDATA%\octostart\history.json`; deleting it resets the ranking.
+
+**Settings pages:** about 110 pages of the Windows Settings app are searchable,
+each shown with its place in Settings, e.g. *Advanced display — Settings › System
+› Display*. They're found by name, by path (`system display adv`) and by common
+words for them (`refresh rate`, `wallpaper`, `dark mode`, `bluetooth`). Enter
+opens the page directly via its `ms-settings:` link. They're listed under their
+own **Settings** category and kept out of *All apps*.
 
 **Motion:** the footer shows the time from the key press to the panel being on
 screen ("shown in X ms"). The content then fades and rises in as one layer.
@@ -59,6 +66,7 @@ the middle item gives you the native Start menu back without quitting.
 - [ ] Opening and closing look smooth, and no empty glass lingers after closing.
 - [ ] All your apps are listed with icons, including Store apps (Calculator, Terminal).
 - [ ] Launching from Octostart opens the app in the foreground.
+- [ ] Settings pages (try `advanced display`, `wallpaper`, `bluetooth`) open the right page.
 - [ ] Apps you launch often rise to the top of Favorites and of search results.
 - [ ] Placement follows the taskbar's alignment (Settings → Personalization →
       Taskbar → Taskbar behaviors) and works on a second monitor with a different scale.

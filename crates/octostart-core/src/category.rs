@@ -14,12 +14,14 @@ pub enum Category {
     Games,
     Utilities,
     System,
+    /// Pages of the Windows Settings app.
+    Settings,
     Other,
 }
 
 impl Category {
     /// Sidebar order.
-    pub const ALL: [Category; 10] = [
+    pub const ALL: [Category; 11] = [
         Self::Favorites,
         Self::All,
         Self::Internet,
@@ -29,6 +31,7 @@ impl Category {
         Self::Games,
         Self::Utilities,
         Self::System,
+        Self::Settings,
         Self::Other,
     ];
 
@@ -43,6 +46,7 @@ impl Category {
             Self::Games => "Games",
             Self::Utilities => "Utilities",
             Self::System => "System",
+            Self::Settings => "Settings",
             Self::Other => "Other",
         }
     }
@@ -50,7 +54,8 @@ impl Category {
     /// Whether an app in category `app` is listed under this sidebar entry.
     pub fn contains(self, app: Category) -> bool {
         match self {
-            Self::All => true,
+            // Settings pages are found by searching; they would bury the apps.
+            Self::All => app != Self::Settings,
             Self::Favorites => false,
             other => other == app,
         }
